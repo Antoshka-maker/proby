@@ -7,6 +7,8 @@ from telethon import TelegramClient
 from telethon.sessions import MemorySession
 from telethon.crypto import AuthKey
 from telethon.tl.types import User
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import orders_scan
 
 GROUP_RABOTA = -5415292808
 MSK = datetime.timedelta(hours=3)
@@ -47,12 +49,19 @@ async def main():
     path = sys.argv[1]
     first = not os.path.exists(path); st = {} if first else json.load(open(path))
     c = TelegramClient(session(), api_id, api_hash); await c.connect()
+    orders = []
     try:
         new_n, unans_n = await scan(c, st, first)
+        try:
+            orders = orders_scan.fl_orders(st, first) + await orders_scan.tg_orders(c, st, first)
+        except Exception:
+            pass
     finally:
         await c.disconnect()
     json.dump(st, open(path, 'w'))
     if new_n or unans_n:
         print(f"WAKE новых входящих: {new_n}, без ответа 10+ мин: {unans_n}")
+    for line in orders[:3]:
+        print(line)
 
 asyncio.run(main())
