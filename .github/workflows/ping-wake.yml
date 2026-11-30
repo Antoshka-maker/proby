@@ -1,0 +1,24 @@
+name: ping-wake
+# Служебное: расширение «Сборщик входящих» коммитит номер события в эту ветку,
+# а этот процесс оставляет комментарий в PR #6, на который подписан тред. Тексты переписки сюда не попадают.
+on:
+  push:
+    branches: [sborshik-ping]
+permissions:
+  issues: write
+  pull-requests: write
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Комментарий в PR #6 (не чаще раза в 60 минут)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          last=$(gh api "repos/$REPO/issues/6/comments?per_page=100" --paginate --jq '[.[] | select(.user.login=="github-actions[bot]")] | last | .created_at // empty')
+          if [ -n "$last" ]; then
+            age=$(( $(date +%s) - $(date -d "$last" +%s) ))
+            if [ "$age" -lt 3600 ]; then echo "недавно уже будили ($age с)"; exit 0; fi
+          fi
+          gh api -X POST "repos/$REPO/issues/6/comments" -f body="сборщик: новое событие ($(date -u +%H:%M) UTC)"
