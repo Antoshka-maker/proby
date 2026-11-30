@@ -11,7 +11,7 @@ jobs:
   wake:
     runs-on: ubuntu-latest
     steps:
-      - name: Комментарий в PR #6 (не чаще раза в 60 минут)
+      - name: Комментарий в PR #6 (не чаще раза в 2 минуты)
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -19,6 +19,6 @@ jobs:
           last=$(gh api "repos/$REPO/issues/6/comments?per_page=100" --paginate --jq '[.[] | select(.user.login=="github-actions[bot]")] | last | .created_at // empty')
           if [ -n "$last" ]; then
             age=$(( $(date +%s) - $(date -d "$last" +%s) ))
-            if [ "$age" -lt 3600 ]; then echo "недавно уже будили ($age с)"; exit 0; fi
+            if [ "$age" -lt 120 ]; then echo "недавно уже будили ($age с)"; exit 0; fi
           fi
           gh api -X POST "repos/$REPO/issues/6/comments" -f body="сборщик: новое событие ($(date -u +%H:%M) UTC)"
