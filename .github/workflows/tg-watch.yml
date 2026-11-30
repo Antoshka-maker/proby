@@ -47,7 +47,7 @@ jobs:
           cd repo
           git add state.json
           git -c user.name=tg-watch -c user.email=tg-watch@users.noreply.github.com commit --quiet -m "state" 2>/dev/null && git push --quiet origin tg-state || true
-      - name: Сбой проверки: комментарий в PR #6 (не чаще раза в час)
+      - name: Сбой проверки, комментарий в PR #6 (не чаще раза в час)
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
