@@ -48,6 +48,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if grep -q '^WAKE' /tmp/st/out.txt; then
-            gh api -X POST "repos/${{ github.repository }}/issues/6/comments" -f body="$(grep '^WAKE' /tmp/st/out.txt | head -1)"
+          if grep -qE '^(WAKE|ORDER)' /tmp/st/out.txt; then
+            gh api -X POST "repos/${{ github.repository }}/issues/6/comments" -f body="$(grep -E '^(WAKE|ORDER)' /tmp/st/out.txt | head -4)"
           fi
