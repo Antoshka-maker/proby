@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Служебное: смотрит личные чаты и группу «Работа» аккаунта, ничего не отправляет и не отмечает прочитанным.
+Печатает в stdout одну строку «WAKE ...», если появилось новое входящее от человека или входящее без ответа 10+ минут.
+Текстов, имён и ников не печатает: репозиторий публичный. Состояние (только номера сообщений) читает и пишет в state.json."""
+import asyncio, base64, datetime, json, os, re, struct, sys
+from telethon import TelegramClient
+from telethon.sessions import MemorySession
+from telethon.crypto import AuthKey
+from telethon.tl.types import User
+
+GROUP_RABOTA = -5415292808
+MSK = datetime.timedelta(hours=3)
+SKIP_UNANS = {'trichaptum_biforme', 'chernikaveronikatapi', 'amandadesign', 'galeon_z'}
+NO_REPLY = re.compile(r'не актуальна|закрыли|закрыта|к сожалению|спасибо за работу|всего доброго|до свидания|удачи', re.I)
+
+a, b = os.environ["TG_API_ID"], os.environ["TG_API_HASH"]
+api_id, api_hash = (int(a), b) if a.isdigit() else (int(b), a)
+
+def session():
+    raw = base64.b64decode(os.environ["TG_SESSION"].strip()[1:])
+    dc = raw[0]; n = struct.unpack(">H", raw[1:3])[0]; ip = raw[3:3 + n].decode(); key = raw[5 + n:]
+    assert len(key) == 256
+    s = MemorySession(); s.set_dc(dc, ip, 443); s.auth_key = AuthKey(key); return s
+
+async def scan(c, st, first):
+    new_n = unans_n = 0
+    now = datetime.datetime.now(datetime.timezone.utc)
+    async for d in c.iter_dialogs(limit=40):
+        e, m = d.entity, d.message
+        if m is None: continue
+        if isinstance(e, User):
+            if e.bot or e.is_self or e.id == 777000: continue
+        elif d.id != GROUP_RABOTA:
+            continue
+        key = str(d.id); last = st.get(key, 0)
+        if isinstance(e, User) and not m.out and (e.username or '').lower() not in SKIP_UNANS and st.get('u' + key) != m.id:
+            age = (now - m.date).total_seconds() / 60
+            if 10 <= age <= 360 and (now + MSK).hour >= 8 and not NO_REPLY.search(m.message or ''):
+                st['u' + key] = m.id; unans_n += 1
+        if first or m.id <= last:
+            st[key] = max(last, m.id); continue
+        new = [x async for x in c.iter_messages(e, min_id=last, limit=20) if not x.out]
+        st[key] = m.id; new_n += len(new)
+    return new_n, unans_n
+
+async def main():
+    path = sys.argv[1]
+    first = not os.path.exists(path); st = {} if first else json.load(open(path))
+    c = TelegramClient(session(), api_id, api_hash); await c.connect()
+    try:
+        new_n, unans_n = await scan(c, st, first)
+    finally:
+        await c.disconnect()
+    json.dump(st, open(path, 'w'))
+    if new_n or unans_n:
+        print(f"WAKE новых входящих: {new_n}, без ответа 10+ мин: {unans_n}")
+
+asyncio.run(main())

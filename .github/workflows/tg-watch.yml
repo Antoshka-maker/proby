@@ -1,0 +1,53 @@
+name: tg-watch
+# Служебное: раз в 5 минут смотрит Telegram и при новом входящем оставляет комментарий в PR #6 (тред на него подписан).
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+concurrency:
+  group: tg-watch
+  cancel-in-progress: false
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install telethon
+      - name: Состояние (только номера сообщений) из ветки tg-state
+        run: |
+          mkdir -p /tmp/st
+          git fetch origin tg-state 2>/dev/null && git show origin/tg-state:state.json > /tmp/st/state.json || true
+      - name: Проверка Telegram
+        id: tg
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION: ${{ secrets.TG_SESSION }}
+        run: |
+          python .github/tg-watch/tg_watch.py /tmp/st/state.json | tee /tmp/st/out.txt
+      - name: Сохранить состояние
+        run: |
+          cd /tmp/st
+          rm -rf repo && git clone --quiet --branch tg-state --single-branch "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" repo 2>/dev/null \
+            || { git init --quiet repo && cd repo && git checkout --quiet -b tg-state && git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" && cd ..; }
+          cp state.json repo/state.json
+          cd repo
+          git add state.json
+          git -c user.name=tg-watch -c user.email=tg-watch@users.noreply.github.com commit --quiet -m "state" 2>/dev/null && git push --quiet origin tg-state || true
+      - name: Комментарий в PR #6
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if grep -q '^WAKE' /tmp/st/out.txt; then
+            gh api -X POST "repos/${{ github.repository }}/issues/6/comments" -f body="$(grep '^WAKE' /tmp/st/out.txt | head -1)"
+          fi
