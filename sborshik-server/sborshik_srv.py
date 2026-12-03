@@ -516,6 +516,8 @@ def poll_box(st):
     if txt:
         try: run_commands(txt, st)
         except Exception as e: st['boxErr'] = 'komandy: ' + cut(e, 150)
+    try: poll_cmd_comments(st)
+    except Exception as e: st['boxErr'] = 'команды: ' + cut(e, 150)
 
 
 def self_update(st):
@@ -586,6 +588,25 @@ def send_fl(path, text, st):
     r = parse_reply(web('fl', f'https://www.fl.ru/{path}/messages/', 'text', st, h, json.dumps({'text': text}, ensure_ascii=False).encode()))
     if isinstance(r, dict) and (r.get('errors') or r.get('error')): raise Stop('send', cut(r, 200))
     return r
+
+
+def poll_cmd_comments(st):
+    """Команды комментарием в PR: «сборщик-команда: <enc>» (облако пишет файлы в ветки не может, комментарии может).
+    Выполненный комментарий сервер удаляет, чтобы PR не засорялся."""
+    since = st.get('cmdSince') or dt.datetime.fromtimestamp(now() - 86400, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    path = f'/repos/{REPO}/issues/{PR}/comments?since={since}&per_page=100'
+    tags = st.setdefault('etag', {})
+    code, lst, tag = gh('GET', path, etag=tags.get('cmd'), want_etag=True)
+    if code != 200 or not isinstance(lst, list): return
+    tags['cmd'] = tag
+    items = []
+    for c in lst:
+        m = re.match(r'\s*сборщик-команда:\s*([A-Za-z0-9+/=]+)', c.get('body') or '')
+        if m: items.append({'id': 'c' + str(c['id']), 'e': m.group(1), 'cid': c['id']})
+    if items:
+        run_commands(json.dumps(items), st)
+        for it in items: gh('DELETE', f"/repos/{REPO}/issues/comments/{it['cid']}")
+    if lst: st['cmdSince'] = max(c.get('updated_at') or since for c in lst)
 
 
 SENDERS = {'hh': send_hh, 'kwork': send_kwork, 'fl': send_fl}
