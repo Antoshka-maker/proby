@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives import hashes, serialization
 
-VERSION = '1.1'
+VERSION = '1.2'
 ETC = os.environ.get('SB_ETC', '/etc/sborshik')
 VAR = os.environ.get('SB_VAR', '/var/lib/sborshik')
 CFG = json.load(open(os.path.join(ETC, 'config.json')))
@@ -243,6 +243,8 @@ def hh_chats(s, out):
         d = di.get(cid) or di.get(it['id']) or {}
         head = f"{cut(d.get('subtitle'), 60)} «{cut(d.get('title'), 80)}» | чат {cid}"
         mine = str(lm.get('participantId')) == me
+        if mine:  # 1.2: наши сообщения тоже видны (Антон просил), отдельным типом
+            out.append(f"hh | НАШ ОТВЕТ | {head} | {fmt_iso(lm.get('creationTime'))} | {cut(lm.get('text'), 1000) or '(без текста)'}")
         if mine and not seen:
             s['chats'][cid] = lm['id']; continue
         msgs = [] if mine else [lm]
@@ -350,8 +352,8 @@ def pass_kwork(s, out):
         if first or mid <= seen:
             s['seen'][key] = max(seen, mid); continue
         s['seen'][key] = mid
-        if str(lm.get('MSGFROM') or d.get('MSGFROM')) == str(d.get('member_id')): continue
-        out.append(f"kwork | СООБЩЕНИЕ | {d.get('username')} | {fmt_ts(int(lm.get('time') or d.get('time') or 0))} | kwork.ru/inbox/{d.get('username')} | {cut(lm.get('message') or d.get('message'), 1500)}")
+        ours = str(lm.get('MSGFROM') or d.get('MSGFROM')) == str(d.get('member_id'))
+        out.append(f"kwork | {'НАШ ОТВЕТ' if ours else 'СООБЩЕНИЕ'} | {d.get('username')} | {fmt_ts(int(lm.get('time') or d.get('time') or 0))} | kwork.ru/inbox/{d.get('username')} | {cut(lm.get('message') or d.get('message'), 1500)}")
     for d in lst:
         lm = d.get('lastMessage') or d
         if str(lm.get('MSGFROM') or d.get('MSGFROM')) != str(d.get('member_id')):
@@ -400,14 +402,14 @@ def pass_fl(s, out):
             if first or m['id'] <= seen:
                 s['seen'][key] = max(seen, m['id']); continue
             s['seen'][key] = m['id']
-            if str(m.get('from_id')) == me_of(it): continue
+            ours = str(m.get('from_id')) == me_of(it)
             p = projects.get(str(it.get('project_id'))) or {}
             if kind == 'order': who = (it.get('author') or {}).get('username') or (it.get('author') or {}).get('full_name')
             else: who = (p.get('author') or {}).get('username')
             title = it.get('title') or p.get('title') or f"проект {it.get('project_id')}"
             ts = fl_ts(m.get('time'))
             txt = cut(m.get('text'), 1500) or ('[файл]' if m.get('files') else '(без текста)')
-            out.append(f"fl | {'СДЕЛКА' if kind == 'order' else 'СООБЩЕНИЕ'} | {cut(who or 'заказчик', 40)} «{cut(title, 80)}» | {fmt_ts(ts)} | {'www.fl.ru/messages/orders' if kind == 'order' else 'www.fl.ru/messages/'} | {txt}")
+            out.append(f"fl | {'НАШ ОТВЕТ' if ours else 'СДЕЛКА' if kind == 'order' else 'СООБЩЕНИЕ'} | {cut(who or 'заказчик', 40)} «{cut(title, 80)}» | {fmt_ts(ts)} | {'www.fl.ru/messages/orders' if kind == 'order' else 'www.fl.ru/messages/'} | {txt}")
     if first: out.append(f'fl | СТАРТ | сервер: диалогов и сделок в базе {total}')
     s['nextAt'] = now() + rnd(3, 5)
 
