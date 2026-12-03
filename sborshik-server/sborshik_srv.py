@@ -9,7 +9,7 @@
 - Telegram с сервера заблокирован: раз в 5 минут днём запускает на GitHub проверку tg-watch.
 - Только стандартная библиотека + python3-cryptography. Память ограничена systemd (MemoryMax).
 """
-import base64, datetime as dt, gzip, html, json, os, random, re, sys, threading, time, traceback
+import base64, datetime as dt, gzip, html, json, os, random, re, sys, threading, time, traceback, uuid
 import urllib.request, urllib.error, urllib.parse
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives import hashes, serialization
 
-VERSION = '1.4'
+VERSION = '1.5'
 ETC = os.environ.get('SB_ETC', '/etc/sborshik')
 VAR = os.environ.get('SB_VAR', '/var/lib/sborshik')
 CFG = json.load(open(os.path.join(ETC, 'config.json')))
@@ -169,7 +169,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(NoRedirect)
 
 
-def web(site, url, kind='json', st=None, extra=None):
+def web(site, url, kind='json', st=None, extra=None, data=None):
     st = st if st is not None else {}
     today = msk().strftime('%Y-%m-%d')
     c = st.get('cnt') or {}
@@ -185,7 +185,7 @@ def web(site, url, kind='json', st=None, extra=None):
         if kind == 'json': h.update({'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'})
         else: h['Accept'] = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
         if extra: h.update(extra)
-        req = urllib.request.Request(url, headers=h)
+        req = urllib.request.Request(url, headers=h, data=data if hop == 0 else None)  # 1.5: data = POST (отправка)
         try:
             r = OPENER.open(req, timeout=25); code = r.status
         except urllib.error.HTTPError as e:
@@ -512,6 +512,10 @@ def poll_box(st):
                 QUEUE.extend(cut(x, 2000) for x in (obj.get('items') or [])[:20])
             st['pochtaSeen'] = seen[-200:]
         except Exception as e: st['boxErr'] = 'pochta: ' + cut(e, 150)
+    txt = box_get('komandy.txt', st)
+    if txt:
+        try: run_commands(txt, st)
+        except Exception as e: st['boxErr'] = 'komandy: ' + cut(e, 150)
 
 
 def self_update(st):
@@ -532,6 +536,84 @@ def self_update(st):
     log(f"самообновление {VERSION} -> {m.group(1) if m else '?'}, перезапуск")
     with lock: save(STATE_F, ST)
     os._exit(0)
+
+
+# ---------- 1.5: отправка сообщений по команде из облака ----------
+# Облако кладёт в ветку-ящик komandy.txt: JSON-список {"id", "e"}, где e = enc({"site","chat","text","at"}) общим ключом.
+# Без ключа команду не подделать. Итог отправки приходит в облако событием ОТПРАВЛЕНО / НЕ ОТПРАВЛЕНО.
+def cookie_val(site, name):
+    for k in (COOK.get(site) or {}).get('list', []):
+        if k['name'] == name: return urllib.parse.unquote(k['value'])
+    return ''
+
+
+def parse_reply(t):
+    try: return json.loads(t)
+    except Exception: return {'_text': cut(t, 200)}
+
+
+def send_hh(chat, text, st):
+    body = json.dumps({'chatId': int(chat), 'idempotencyKey': str(uuid.uuid4()), 'text': text}, ensure_ascii=False).encode()
+    h = dict(HH_EXTRA); h.update({'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-Xsrftoken': cookie_val('hh', '_xsrf'), 'X-hhtmSource': 'app',
+                                 'Referer': f'https://hh.ru/chat/{int(chat)}'})
+    r = parse_reply(web('hh', CH + 'send?hhtmSourceLabel=chat&hhtmSource=chat_hh_page', 'text', st, h, body))
+    if isinstance(r, dict) and (r.get('errors') or r.get('error')): raise Stop('send', cut(r, 200))
+    return r
+
+
+def send_kwork(user, text, st):
+    page = web('kwork', 'https://kwork.ru/inbox/' + urllib.parse.quote(user), 'html', st)
+    tok = re.search(r'window\.csrftoken\s*=\s*"([^"]+)"', page)
+    uid = re.search(r'window\.conversationUserId\s*=\s*(\d+)', page)
+    if not tok or not uid: raise Stop('parse', 'Kwork: нет csrftoken или id собеседника на странице диалога')
+    fields = [('message_body', text), ('submg', '1'), ('msgto', uid.group(1)), ('want_id', 'undefined'), ('message_id', 'undefined'),
+              ('allowDialog', 'undefined'), ('quoteId', '0'), ('csrftoken', tok.group(1)), ('message_type', 'undefined'),
+              ('messageKey', ''.join(random.choice('abcdefghijklmnopqrstuvwxyz0123456789') for _ in range(8))), ('isMobile', 'false')]
+    b = '----WebKitFormBoundary' + ''.join(random.choice('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') for _ in range(16))
+    body = ''.join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in fields) + f'--{b}--\r\n'
+    h = {'Accept': 'application/json, text/javascript, */*; q=0.01', 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'multipart/form-data; boundary=' + b, 'Origin': 'https://kwork.ru', 'Referer': 'https://kwork.ru/inbox/' + urllib.parse.quote(user)}
+    r = parse_reply(web('kwork', 'https://kwork.ru/sendmessage', 'text', st, h, body.encode()))
+    if isinstance(r, dict) and r.get('success') is False: raise Stop('send', cut(r, 200))
+    return r
+
+
+def send_fl(path, text, st):
+    m = re.fullmatch(r'projects/(\d+)/offers/(\d+)', path or '')
+    if not m: raise Stop('send', 'FL.ru: чат нужен в виде projects/<проект>/offers/<отклик>')
+    x = cookie_val('fl', 'XSRF-TOKEN')
+    h = {'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': x, 'X-XSRF-TOKEN': x, 'Origin': 'https://www.fl.ru',
+         'Referer': f'https://www.fl.ru/messages/?dialogId={m.group(2)}&dialogType=offer'}
+    r = parse_reply(web('fl', f'https://www.fl.ru/{path}/messages/', 'text', st, h, json.dumps({'text': text}, ensure_ascii=False).encode()))
+    if isinstance(r, dict) and (r.get('errors') or r.get('error')): raise Stop('send', cut(r, 200))
+    return r
+
+
+SENDERS = {'hh': send_hh, 'kwork': send_kwork, 'fl': send_fl}
+
+
+def run_commands(txt, st):
+    done = st.setdefault('cmdDone', [])
+    for it in json.loads(txt):
+        cid = str(it.get('id'))
+        if cid in done: continue
+        done.append(cid); st['cmdDone'] = done[-300:]
+        with lock: save(STATE_F, ST)  # до отправки: при сбое лучше не отправить, чем отправить дважды
+        try: c = dec(it['e'])
+        except Exception:
+            QUEUE.append(f'сервер | НЕ ОТПРАВЛЕНО | команда {cut(cid, 40)} не расшифрована, пропущена'); continue
+        site, chat, text = c.get('site'), str(c.get('chat') or ''), str(c.get('text') or '')
+        if now() - c.get('at', 0) > 86400 or site not in SENDERS or not chat or not text.strip():
+            QUEUE.append(f'{site} | НЕ ОТПРАВЛЕНО | {cut(chat, 60)} | команда устарела или неполная'); continue
+        s = st.setdefault('sites', {}).setdefault(site, {})
+        try:
+            r = SENDERS[site](chat, text, s)
+            QUEUE.append(f'{site} | ОТПРАВЛЕНО | {cut(chat, 60)} | {fmt_ts(now())} | {cut(text, 300)} | ответ сайта: {cut(json.dumps(r, ensure_ascii=False), 150)}')
+            log(f'отправлено {site} {cut(chat, 60)}')
+        except Stop as e:
+            QUEUE.append(f'{site} | НЕ ОТПРАВЛЕНО | {cut(chat, 60)} | {e.kind}: {cut(e, 200)} | {cut(text, 100)}')
+        except Exception as e:
+            log(traceback.format_exc())
+            QUEUE.append(f'{site} | НЕ ОТПРАВЛЕНО | {cut(chat, 60)} | сбой кода: {cut(e, 200)}')
 
 
 def wake(events, st):
