@@ -34,9 +34,12 @@ jobs:
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           TG_SESSION: ${{ secrets.TG_SESSION }}
         run: |
-          python .github/tg-watch/tg_watch.py /tmp/st/state.json | tee /tmp/st/out.txt
+          rm -f /tmp/st/fail; : > /tmp/st/out.txt
+          python .github/tg-watch/tg_watch.py /tmp/st/state.json > /tmp/st/out.txt 2> /tmp/st/err.txt || echo fail > /tmp/st/fail
+          cat /tmp/st/out.txt; tail -5 /tmp/st/err.txt
       - name: Сохранить состояние
         run: |
+          [ -f /tmp/st/fail ] && exit 0
           cd /tmp/st
           rm -rf repo && git clone --quiet --branch tg-state --single-branch "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" repo 2>/dev/null \
             || { git init --quiet repo && cd repo && git checkout --quiet -b tg-state && git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" && cd ..; }
@@ -44,6 +47,15 @@ jobs:
           cd repo
           git add state.json
           git -c user.name=tg-watch -c user.email=tg-watch@users.noreply.github.com commit --quiet -m "state" 2>/dev/null && git push --quiet origin tg-state || true
+      - name: Сбой проверки, комментарий в PR #6 (не чаще раза в час)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f /tmp/st/fail ] || exit 0
+          last=$(gh api "repos/${{ github.repository }}/issues/6/comments?per_page=100" --paginate --jq '[.[] | select(.body | startswith("TG-проверка: сбой"))] | last | .created_at // empty')
+          if [ -n "$last" ] && [ $(( $(date +%s) - $(date -d "$last" +%s) )) -lt 3600 ]; then exit 0; fi
+          gh api -X POST "repos/${{ github.repository }}/issues/6/comments" -f body="TG-проверка: сбой. $(tail -3 /tmp/st/err.txt | tr '\n' ' ' | cut -c1-400)"
       - name: Комментарий в PR #6
         env:
           GH_TOKEN: ${{ github.token }}

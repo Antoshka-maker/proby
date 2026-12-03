@@ -8,7 +8,7 @@ from telethon.sessions import MemorySession
 from telethon.crypto import AuthKey
 from telethon.tl.types import User
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import orders_scan
+import orders_scan, channel_scan
 
 GROUP_RABOTA = -5415292808
 MSK = datetime.timedelta(hours=3)
@@ -53,7 +53,7 @@ async def main():
     try:
         new_n, unans_n = await scan(c, st, first)
         try:
-            orders = orders_scan.fl_orders(st, first) + await orders_scan.tg_orders(c, st, first)
+            orders = orders_scan.fl_orders(st, first) + await orders_scan.tg_orders(c, st, first) + await channel_scan.channel_orders(c, st, first)
         except Exception:
             pass
     finally:
