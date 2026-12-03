@@ -58,7 +58,9 @@ async function boxPut(h, name, make) {
     if (r.ok || (r.status !== 409 && r.status !== 422)) break;
     await new Promise(z => setTimeout(z, 2000 + a * 3000));
   }
-  return r.ok ? 'ok' : 'ошибка GitHub ' + r.status;
+  if (r.ok) return 'ok';
+  let t = ''; try { t = (await r.text()).replace(/\s+/g, ' ').slice(0, 160); } catch (e) {}
+  return 'ошибка GitHub ' + r.status + ' ' + t;
 }
 let boxChain = Promise.resolve();
 const boxQ = fn => (boxChain = boxChain.then(fn).catch(e => set({ srvStatus: 'сбой: ' + cut(String(e), 80) })));
