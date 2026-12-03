@@ -14,15 +14,19 @@ chown sborshik:sborshik /var/lib/sborshik && chmod 700 /var/lib/sborshik
 curl -fsSL "$RAW/sborshik_srv.py" -o /opt/sborshik/sborshik_srv.py
 curl -fsSL "$RAW/sborshik.service" -o /etc/systemd/system/sborshik.service
 echo "== 3/5 ключ шифрования"
+stty icrnl </dev/tty 2>/dev/null || true
+[ -n "$SB_KEY" ] && echo "$SB_KEY" | tr -d ' \r\n' > /etc/sborshik/klyuch.txt
+if [ -s /etc/sborshik/klyuch.txt ]; then tr -d ' \r\n\357\273\277' < /etc/sborshik/klyuch.txt > /etc/sborshik/k.tmp && mv /etc/sborshik/k.tmp /etc/sborshik/klyuch.txt; fi
 if [ ! -s /etc/sborshik/klyuch.txt ]; then
   read -r -p "Вставьте ключ из файла klyuch.txt (папка Загрузки\\sborshik-server) и нажмите Enter: " K </dev/tty
   echo "$K" | tr -d ' \r\n' > /etc/sborshik/klyuch.txt
 fi
-python3 -c "import base64,sys;assert len(base64.b64decode(open('/etc/sborshik/klyuch.txt').read()))==32" || { echo "Ключ не подошёл, запустите ещё раз"; rm -f /etc/sborshik/klyuch.txt; exit 1; }
+python3 -c "import base64,sys;assert len(base64.b64decode(open('/etc/sborshik/klyuch.txt').read()))==32" 2>/dev/null || { echo "Ключ не подошёл, запустите ещё раз"; rm -f /etc/sborshik/klyuch.txt; exit 1; }
 echo "== 4/5 токен GitHub"
 if [ ! -s /etc/sborshik/config.json ]; then
   read -r -s -p "Вставьте токен GitHub (github_pat_...), символы не отображаются, и нажмите Enter: " T </dev/tty; echo
   T=$(echo "$T" | tr -d ' \r\n')
+  case "$T" in github_pat_*|ghp_*) ;; *) echo "Это не похоже на токен GitHub, запустите ещё раз"; exit 1;; esac
   python3 - "$T" <<'P'
 import json,sys
 json.dump({'gh_token': sys.argv[1], 'repo': 'antoshka-maker/proby', 'pr': 6, 'listen': ['100.64.0.1', 8787], 'tg_workflow': 'tg-watch.yml'}, open('/etc/sborshik/config.json', 'w'))
