@@ -14,8 +14,11 @@ import urllib.request, urllib.error, urllib.parse
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives import hashes, serialization
 
-VERSION = '1.0'
+VERSION = '1.1'
 ETC = os.environ.get('SB_ETC', '/etc/sborshik')
 VAR = os.environ.get('SB_VAR', '/var/lib/sborshik')
 CFG = json.load(open(os.path.join(ETC, 'config.json')))
@@ -30,6 +33,10 @@ STATE_F = os.path.join(VAR, 'state.json')
 COOK_F = os.path.join(VAR, 'cookies.json')
 INBOX_F = os.path.join(VAR, 'inbox.txt')
 LOG_F = os.path.join(VAR, 'log.txt')
+PRIV_F = os.path.join(VAR, 'priv.pem')          # закрытый ключ сервера: только он расшифрует куки из GitHub
+KOD_D = os.path.join(VAR, 'kod')                # сюда сервер сам кладёт свою новую версию (zapusk.py запускает её)
+BOX = os.environ.get('SB_BOX', 'sborshik-kuki')                          # ветка-почтовый ящик: kuki.txt и pochta.txt от расширения, pub.txt от сервера
+CODE_BRANCH = 'claude/project-thread-zhjtys'
 
 MSK = dt.timezone(dt.timedelta(hours=3))
 PAUSE = 3 * 3600
@@ -87,6 +94,29 @@ def enc(obj):
 def dec(b64):
     raw = base64.b64decode(b64)
     return json.loads(AESGCM(KEY).decrypt(raw[:12], raw[12:], None))
+
+
+# ---------- ящик в GitHub: расширение шифрует открытым ключом сервера (ECDH P-256 + HKDF-SHA256 + AES-GCM) ----------
+def priv_key():
+    if not os.path.exists(PRIV_F):
+        k = ec.generate_private_key(ec.SECP256R1())
+        fd = os.open(PRIV_F, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'wb') as f:
+            f.write(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        log('создан новый ключ сервера')
+    return serialization.load_pem_private_key(open(PRIV_F, 'rb').read(), None)
+
+
+def pub_b64():
+    return base64.b64encode(priv_key().public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)).decode()
+
+
+def unseal(b64):
+    raw = base64.b64decode(b64)
+    epk = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), raw[:65])
+    shared = priv_key().exchange(ec.ECDH(), epk)
+    k = HKDF(algorithm=hashes.SHA256(), length=32, salt=b'', info=b'sborshik-v1').derive(shared)
+    return json.loads(AESGCM(k).decrypt(raw[65:77], raw[77:], None))
 
 
 class Stop(Exception):
@@ -386,18 +416,116 @@ SITES = {'hh': pass_hh, 'kwork': pass_kwork, 'fl': pass_fl}
 
 
 # ---------- GitHub: побудка и запуск проверки Telegram ----------
-def gh(method, path, body=None):
+def gh(method, path, body=None, etag=None, raw=False, want_etag=False):
+    h = {'Authorization': 'Bearer ' + GH_TOKEN, 'Accept': 'application/vnd.github.raw' if raw else 'application/vnd.github+json',
+         'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'sborshik-srv'}
+    if etag: h['If-None-Match'] = etag
+    if body is not None: h['Content-Type'] = 'application/json'
     req = urllib.request.Request('https://api.github.com' + path, method=method,
-                                 data=json.dumps(body).encode() if body is not None else None,
-                                 headers={'Authorization': 'Bearer ' + GH_TOKEN, 'Accept': 'application/vnd.github+json',
-                                          'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'sborshik-srv'})
+                                 data=json.dumps(body).encode() if body is not None else None, headers=h)
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
-            t = r.read(); return r.status, (json.loads(t) if t else None)
+            t = r.read(); res = t.decode('utf-8', 'replace') if raw else (json.loads(t) if t else None)
+            return (r.status, res, r.headers.get('ETag')) if want_etag else (r.status, res)
     except urllib.error.HTTPError as e:
-        return e.code, None
+        return (e.code, None, etag) if want_etag else (e.code, None)
     except Exception as e:
-        return 0, str(e)
+        return (0, str(e), etag) if want_etag else (0, str(e))
+
+
+def box_get(name, st):
+    """Файл из ветки-ящика; None, если не менялся (ETag, такие запросы не тратят лимит GitHub)."""
+    tags = st.setdefault('etag', {})
+    code, txt, tag = gh('GET', f'/repos/{REPO}/contents/{name}?ref={BOX}', etag=tags.get(name), raw=True, want_etag=True)
+    if code == 200:
+        tags[name] = tag; return txt
+    if code not in (304, 404): st['boxErr'] = f'{name}: {code} {fmt_ts(now())}'
+    return None
+
+
+def publish_pub(st):
+    """Открытый ключ сервера в ветку-ящик (pub.txt); если токену нельзя писать файлы, то комментарием в PR."""
+    pub = pub_b64()
+    if st.get('pubDone') == pub and now() < st.get('pubCheck', 0): return
+    st['pubCheck'] = now() + 6 * 3600
+    code, cur = gh('GET', f'/repos/{REPO}/contents/pub.txt?ref={BOX}', raw=True)
+    if code == 200 and (cur or '').strip() == pub:
+        st['pubDone'] = pub; return
+    code, ref = gh('GET', f'/repos/{REPO}/git/ref/heads/{BOX}')
+    if code == 404:
+        _, repo = gh('GET', f'/repos/{REPO}')
+        _, base = gh('GET', f"/repos/{REPO}/git/ref/heads/{(repo or {}).get('default_branch', 'main')}")
+        gh('POST', f'/repos/{REPO}/git/refs', {'ref': 'refs/heads/' + BOX, 'sha': ((base or {}).get('object') or {}).get('sha')})
+    code, meta = gh('GET', f'/repos/{REPO}/contents/pub.txt?ref={BOX}')
+    body = {'message': 'ключ сервера', 'branch': BOX, 'content': base64.b64encode((pub + '\n').encode()).decode()}
+    if code == 200 and meta: body['sha'] = meta.get('sha')
+    code, _ = gh('PUT', f'/repos/{REPO}/contents/pub.txt', body)
+    if code in (200, 201):
+        st['pubDone'] = pub; log('открытый ключ выложен в ветку ' + BOX); return
+    if st.get('pubComment') != pub:
+        c2, _ = gh('POST', f'/repos/{REPO}/issues/{PR}/comments', {'body': f'сборщик-ключ: {pub}\n(открытый ключ сервера сборщика, действий не нужно)'})
+        if c2 == 201:
+            st['pubComment'] = st['pubDone'] = pub; log(f'pub.txt не записать ({code}), ключ выложен комментарием')
+
+
+def apply_cookies(obj):
+    with lock:
+        for site, lst in (obj.get('cookies') or {}).items():
+            if site not in SITE_DOMAINS or not lst: continue
+            COOK[site] = {'ts': now(), 'ua': obj.get('ua') or UA_DEFAULT,
+                          'list': [{'name': k['name'], 'value': k['value'], 'domain': k.get('domain', ''), 'path': k.get('path', '/'),
+                                    'exp': k.get('expirationDate')} for k in lst]}
+            ST.setdefault('sites', {}).setdefault(site, {}).pop('pausedUntil', None)  # свежие куки: можно пробовать сразу
+            ST['sites'][site].pop('nocookieSaid', None)
+        save(COOK_F, COOK)
+    log('куки от расширения: ' + ', '.join(f"{k}:{len(v or [])}" for k, v in (obj.get('cookies') or {}).items()))
+
+
+def poll_box(st):
+    t = now()
+    if t < st.get('boxNext', 0): return
+    st['boxNext'] = t + 120
+    try: publish_pub(st)
+    except Exception as e: st['boxErr'] = 'ключ: ' + cut(e, 150)
+    txt = box_get('kuki.txt', st)
+    if txt:
+        try:
+            obj = unseal(txt.strip())
+            if obj.get('at', 0) > st.get('kukiAt', 0):
+                st['kukiAt'] = obj['at']; apply_cookies(obj)
+        except Exception as e: st['boxErr'] = 'kuki: ' + cut(e, 150)
+    txt = box_get('pochta.txt', st)
+    if txt:
+        try:
+            seen = st.setdefault('pochtaSeen', [])
+            for it in json.loads(txt):
+                if it.get('id') in seen: continue
+                seen.append(it.get('id'))
+                obj = unseal(it['s'])
+                if t - obj.get('at', 0) / 1000 > 2 * 86400: continue
+                QUEUE.extend(cut(x, 2000) for x in (obj.get('items') or [])[:20])
+            st['pochtaSeen'] = seen[-200:]
+        except Exception as e: st['boxErr'] = 'pochta: ' + cut(e, 150)
+
+
+def self_update(st):
+    """Раз в 6 ч сверяет свой код с веткой; новая версия кладётся в kod/ и сервер перезапускается (zapusk.py, откат после 3 сбоев)."""
+    t = now()
+    if t < st.get('updNext', 0): return
+    st['updNext'] = t + 6 * 3600
+    code, txt = gh('GET', f'/repos/{REPO}/contents/sborshik-server/sborshik_srv.py?ref={urllib.parse.quote(CODE_BRANCH, safe="")}', raw=True)
+    if code != 200 or not txt or 'def main' not in txt: return
+    if txt == open(os.path.abspath(__file__), encoding='utf-8').read(): return
+    try: compile(txt, 'sborshik_srv.py', 'exec')
+    except SyntaxError as e: log('обновление не скомпилировалось: ' + cut(e, 150)); return
+    os.makedirs(KOD_D, exist_ok=True)
+    with open(os.path.join(KOD_D, 'sborshik_srv.py.tmp'), 'w', encoding='utf-8') as f: f.write(txt)
+    os.replace(os.path.join(KOD_D, 'sborshik_srv.py.tmp'), os.path.join(KOD_D, 'sborshik_srv.py'))
+    with open(os.path.join(KOD_D, 'sboi'), 'w') as f: f.write('0')
+    m = re.search(r"VERSION = '([^']+)'", txt)
+    log(f"самообновление {VERSION} -> {m.group(1) if m else '?'}, перезапуск")
+    with lock: save(STATE_F, ST)
+    os._exit(0)
 
 
 def wake(events, st):
@@ -446,16 +574,7 @@ class H(BaseHTTPRequestHandler):
             obj = dec(self.rfile.read(n).decode().strip())
             if abs(now() - obj.get('at', 0) / 1000) > 900: return self._send(409, b'old')
             if self.path == '/c':
-                with lock:
-                    for site, lst in (obj.get('cookies') or {}).items():
-                        if site not in SITE_DOMAINS or not lst: continue
-                        COOK[site] = {'ts': now(), 'ua': obj.get('ua') or UA_DEFAULT,
-                                      'list': [{'name': k['name'], 'value': k['value'], 'domain': k.get('domain', ''), 'path': k.get('path', '/'),
-                                                'exp': k.get('expirationDate')} for k in lst]}
-                        ST.setdefault('sites', {}).setdefault(site, {}).pop('pausedUntil', None)  # свежие куки: можно пробовать сразу
-                        ST['sites'][site].pop('nocookieSaid', None)
-                    save(COOK_F, COOK)
-                log('куки от расширения: ' + ', '.join(f"{k}:{len(v or [])}" for k, v in (obj.get('cookies') or {}).items()))
+                apply_cookies(obj)
                 return self._send(200, b'ok')
             if self.path == '/e':  # события от расширения (Gmail), уже готовые строки
                 items = [cut(x, 2000) for x in (obj.get('items') or [])][:20]
@@ -515,6 +634,7 @@ def tick():
                     s['alerted'] = 'code' + cut(e, 100); out.append(f'{site} | ОШИБКА | сбой кода: {cut(e, 200)}')
     w = tg_kick(ST)
     if w: out.append(w)
+    poll_box(ST)
     while QUEUE: out.append(QUEUE.pop(0))
     if out:
         append_inbox(out)
@@ -528,6 +648,11 @@ def tick():
         if wake(ST['pending'], ST): ST['pending'] = []   # повтор после сбоя GitHub
     ST['tick'] = t
     with lock: save(STATE_F, ST)
+    try:  # дошли до конца прохода: новая версия рабочая, счётчик сбоев zapusk.py в ноль
+        if os.path.abspath(__file__).startswith(KOD_D) and open(os.path.join(KOD_D, 'sboi')).read().strip() != '0':
+            with open(os.path.join(KOD_D, 'sboi'), 'w') as f: f.write('0')
+    except Exception: pass
+    self_update(ST)
 
 
 def status_line():
@@ -536,12 +661,15 @@ def status_line():
         s = ST.get('sites', {}).get(site, {}); c = COOK.get(site) or {}
         parts.append(f"{site}: ok {fmt_ts(s['lastOk']) if s.get('lastOk') else 'нет'}, куки {fmt_ts(c['ts']) if c.get('ts') else 'нет'}"
                      + (f", ошибка {s['lastErr']}" if s.get('lastErr') else '') + (', пауза' if s.get('pausedUntil', 0) > now() else ''))
-    parts.append(f"github {ST.get('gh', '-')}, tg-запуск {ST.get('tg', '-')}")
+    parts.append(f"github {ST.get('gh', '-')}, tg-запуск {ST.get('tg', '-')}, куки из ящика {fmt_ts(ST['kukiAt'] / 1000) if ST.get('kukiAt') else 'нет'}"
+                 + (f", ящик: {ST['boxErr']}" if ST.get('boxErr') else '') + f", ключ {'выложен' if ST.get('pubDone') else 'не выложен'}")
     return ' | '.join(parts)
 
 
 def main():
     os.makedirs(VAR, exist_ok=True)
+    if len(sys.argv) > 1 and sys.argv[1] == 'pub':
+        print(pub_b64()); return
     if len(sys.argv) > 1 and sys.argv[1] == 'status':
         print(status_line()); return
     if len(sys.argv) > 1 and sys.argv[1] == 'test-wake':

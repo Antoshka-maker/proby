@@ -1,6 +1,7 @@
 #!/bin/bash
 # Установка сборщика входящих на VPS Антона. Не трогает headscale, tailscaled, mf, iptables и занятые порты.
 # Слушает только адрес Tailscale 100.64.0.1:8787, память ограничена 150 МБ.
+# Повторный запуск = обновление: ключ и токен берутся уже сохранённые, ничего вводить не надо.
 set -e
 BR=claude/project-thread-zhjtys
 RAW=https://raw.githubusercontent.com/antoshka-maker/proby/$BR/sborshik-server
@@ -12,6 +13,8 @@ id sborshik >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sb
 mkdir -p /opt/sborshik /etc/sborshik /var/lib/sborshik
 chown sborshik:sborshik /var/lib/sborshik && chmod 700 /var/lib/sborshik
 curl -fsSL "$RAW/sborshik_srv.py" -o /opt/sborshik/sborshik_srv.py
+curl -fsSL "$RAW/zapusk.py" -o /opt/sborshik/zapusk.py
+rm -rf /var/lib/sborshik/kod   # самообновлённую копию заменяет установленная
 curl -fsSL "$RAW/sborshik.service" -o /etc/systemd/system/sborshik.service
 echo "== 3/5 ключ шифрования"
 stty icrnl </dev/tty 2>/dev/null || true
