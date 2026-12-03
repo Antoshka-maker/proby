@@ -18,7 +18,7 @@ stty icrnl </dev/tty 2>/dev/null || true
 [ -n "$SB_KEY" ] && echo "$SB_KEY" | tr -d ' \r\n' > /etc/sborshik/klyuch.txt
 if [ -s /etc/sborshik/klyuch.txt ]; then tr -d ' \r\n\357\273\277' < /etc/sborshik/klyuch.txt > /etc/sborshik/k.tmp && mv /etc/sborshik/k.tmp /etc/sborshik/klyuch.txt; fi
 if [ ! -s /etc/sborshik/klyuch.txt ]; then
-  read -r -p "Вставьте ключ из файла klyuch.txt (папка Загрузки\\sborshik-server) и нажмите Enter: " K </dev/tty
+  read -r -s -p "Вставьте ключ из файла klyuch.txt (символы не отображаются) и нажмите Enter: " K </dev/tty; echo
   echo "$K" | tr -d ' \r\n' > /etc/sborshik/klyuch.txt
 fi
 python3 -c "import base64,sys;assert len(base64.b64decode(open('/etc/sborshik/klyuch.txt').read()))==32" 2>/dev/null || { echo "Ключ не подошёл, запустите ещё раз"; rm -f /etc/sborshik/klyuch.txt; exit 1; }
