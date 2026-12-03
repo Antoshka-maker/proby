@@ -5,10 +5,10 @@ const COOKIE_SITES = { hh: ['hh.ru'], kwork: ['kwork.ru'], fl: ['fl.ru'] };
 const COOKIE_MIN = 10 * 60e3, COOKIE_MAX = 6 * 3600e3; // не чаще раза в 10 мин; без изменений раз в 6 ч
 const GH = 'https://api.github.com/repos/antoshka-maker/proby', BOXB = 'sborshik-kuki', OWNER = 'antoshka-maker';
 async function ghH() { const t = await get('ghToken'); return t ? { Authorization: 'Bearer ' + t, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' } : null; }
-const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
-const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-const utf8b64 = s => b64(new TextEncoder().encode(s));
-const b64utf8 = s => new TextDecoder().decode(unb64(s.replace(/\s/g, '')));
+const sbB64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
+const sbUnB64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const utf8b64 = s => sbB64(new TextEncoder().encode(s));
+const b64utf8 = s => new TextDecoder().decode(sbUnB64(s.replace(/\s/g, '')));
 async function serverPub(h) { // pub.txt из ветки-ящика, иначе последний комментарий «сборщик-ключ:» владельца в PR #6
   const c = await get('srvPub'); if (c && Date.now() - (c.at || 0) < 6 * 3600e3) return c.k;
   let k = null;
@@ -26,7 +26,7 @@ async function serverPub(h) { // pub.txt из ветки-ящика, иначе 
   return k || (c && c.k) || null;
 }
 async function seal(pubB64, obj) {
-  const spub = await crypto.subtle.importKey('raw', unb64(pubB64), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const spub = await crypto.subtle.importKey('raw', sbUnB64(pubB64), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
   const eph = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
   const bits = await crypto.subtle.deriveBits({ name: 'ECDH', public: spub }, eph.privateKey, 256);
   const hk = await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
@@ -36,7 +36,7 @@ async function seal(pubB64, obj) {
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify({ ...obj, at: Date.now() }))));
   const epk = new Uint8Array(await crypto.subtle.exportKey('raw', eph.publicKey));
   const all = new Uint8Array(65 + 12 + ct.length); all.set(epk); all.set(iv, 65); all.set(ct, 77);
-  return b64(all);
+  return sbB64(all);
 }
 async function boxBranch(h) {
   const r = await fetch(`${GH}/git/ref/heads/${BOXB}`, { headers: h, cache: 'no-store' });
@@ -62,7 +62,7 @@ async function boxPut(h, name, make) {
 }
 let boxChain = Promise.resolve();
 const boxQ = fn => (boxChain = boxChain.then(fn).catch(e => set({ srvStatus: 'сбой: ' + cut(String(e), 80) })));
-async function hashOf(s) { return b64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))).slice(0, 16); }
+async function hashOf(s) { return sbB64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))).slice(0, 16); }
 function pushCookies(force) { return boxQ(() => pushCookies1(force)); }
 async function pushCookies1(force) {
   const last = (await get('cookAt')) || 0;
