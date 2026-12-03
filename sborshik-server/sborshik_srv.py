@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives import hashes, serialization
 
-VERSION = '1.2'
+VERSION = '1.3'
 ETC = os.environ.get('SB_ETC', '/etc/sborshik')
 VAR = os.environ.get('SB_VAR', '/var/lib/sborshik')
 CFG = json.load(open(os.path.join(ETC, 'config.json')))
@@ -607,10 +607,15 @@ def tick():
     out = []
     t = now()
     sites = ST.setdefault('sites', {})
-    if active():
+    force = os.path.exists(os.path.join(VAR, 'sejchas'))  # 1.3: touch /var/lib/sborshik/sejchas = проход сейчас, даже ночью
+    if force:
+        try: os.remove(os.path.join(VAR, 'sejchas'))
+        except Exception: pass
+        log('разовый проход по флагу sejchas')
+    if active() or force:
         for site, fn in SITES.items():
             s = sites.setdefault(site, {})
-            if t < s.get('nextAt', 0) or t < s.get('pausedUntil', 0): continue
+            if not force and (t < s.get('nextAt', 0) or t < s.get('pausedUntil', 0)): continue
             try:
                 fn(s, out); s['lastOk'] = t; s['lastErr'] = None; s['alerted'] = None; s['netErr'] = 0
             except Stop as e:
@@ -634,6 +639,7 @@ def tick():
                 log(traceback.format_exc())
                 if s.get('alerted') != 'code' + cut(e, 100):
                     s['alerted'] = 'code' + cut(e, 100); out.append(f'{site} | ОШИБКА | сбой кода: {cut(e, 200)}')
+    if force: log('после прохода: ' + status_line() + ' | событий: ' + str(len(out)))
     w = tg_kick(ST)
     if w: out.append(w)
     poll_box(ST)
