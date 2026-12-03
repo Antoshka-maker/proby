@@ -670,6 +670,18 @@ def status_line():
 
 def main():
     os.makedirs(VAR, exist_ok=True)
+    if len(sys.argv) > 1 and sys.argv[1] == 'proverka':
+        # разовая проверка входа на сайты в любое время суток; состояние службы не трогает
+        global save
+        save = lambda path, obj: None
+        for site, fn in SITES.items():
+            o = []
+            try:
+                fn({}, o)
+                print(f"{SITE_NAME[site]}: вход работает. " + ' / '.join(x.split(' | ', 2)[-1] for x in o if '| СТАРТ |' in x))
+            except Stop as e: print(f"{SITE_NAME[site]}: {e.kind}: {e}")
+            except Exception as e: print(f"{SITE_NAME[site]}: сбой {cut(e, 200)}")
+        print(status_line()); return
     if len(sys.argv) > 1 and sys.argv[1] == 'pub':
         print(pub_b64()); return
     if len(sys.argv) > 1 and sys.argv[1] == 'status':
