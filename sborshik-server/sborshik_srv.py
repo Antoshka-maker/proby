@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives import hashes, serialization
 
-VERSION = '1.3'
+VERSION = '1.4'
 ETC = os.environ.get('SB_ETC', '/etc/sborshik')
 VAR = os.environ.get('SB_VAR', '/var/lib/sborshik')
 CFG = json.load(open(os.path.join(ETC, 'config.json')))
@@ -243,19 +243,23 @@ def hh_chats(s, out):
         d = di.get(cid) or di.get(it['id']) or {}
         head = f"{cut(d.get('subtitle'), 60)} «{cut(d.get('title'), 80)}» | чат {cid}"
         mine = str(lm.get('participantId')) == me
-        if mine:  # 1.2: наши сообщения тоже видны (Антон просил), отдельным типом
-            out.append(f"hh | НАШ ОТВЕТ | {head} | {fmt_iso(lm.get('creationTime'))} | {cut(lm.get('text'), 1000) or '(без текста)'}")
-        if mine and not seen:
-            s['chats'][cid] = lm['id']; continue
-        msgs = [] if mine else [lm]
-        if seen:
-            try:
-                cd = web('hh', CH + 'chat_data?chatId=' + cid, 'json', s, HH_EXTRA)
-                allm = (((cd.get('chat') or {}).get('messages') or {}).get('items')) or []
-                nw = [m for m in allm if m['id'] > seen and str(m.get('participantId')) != me]
-                if nw or mine: msgs = nw
-            except Stop as e:
-                if e.kind in ('auth', 'block'): raise
+        # 1.4: всегда читаем новые сообщения чата целиком, чтобы наше сообщение не терялось,
+        # если после него сразу ответил бот работодателя (чат ITS BEAUTY 04.12)
+        allm = None
+        try:
+            cd = web('hh', CH + 'chat_data?chatId=' + cid, 'json', s, HH_EXTRA)
+            allm = (((cd.get('chat') or {}).get('messages') or {}).get('items')) or None
+        except Stop as e:
+            if e.kind in ('auth', 'block'): raise
+        nw = [m for m in (allm or [lm]) if m['id'] > seen]
+        nw.sort(key=lambda m: m['id'])
+        if not seen: nw = nw[-10:]
+        if not any(m['id'] == lm['id'] for m in nw): nw.append(lm)
+        msgs = []
+        for m in nw:
+            if str(m.get('participantId')) == me:
+                out.append(f"hh | НАШ ОТВЕТ | {head} | {fmt_iso(m.get('creationTime'))} | {cut(m.get('text'), 1000) or '(без текста)'}")
+            else: msgs.append(m)
         if mine and msgs: out.append(f'hh | ЗАМЕТКА | {head} | в чате уже есть наш ответ после этих сообщений')
         if msgs: act = True
         for m in msgs:
