@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "Сборщик входящих",
+  "version": "1.40",
+  "description": "Передаёт серверу сборщика куки hh, Kwork и FL.ru и письма Gmail через GitHub, зашифровано ключом сервера. Сайты читает сервер.",
+  "permissions": [
+    "alarms",
+    "downloads",
+    "downloads.ui",
+    "idle",
+    "scripting",
+    "storage",
+    "cookies"
+  ],
+  "host_permissions": [
+    "https://api.github.com/*",
+    "https://chatik.hh.ru/*",
+    "https://github.com/settings/*",
+    "https://gemini.google.com/*",
+    "https://hh.ru/*",
+    "https://kwork.ru/*",
+    "https://mail.google.com/*",
+    "https://www.fl.ru/*",
+    "https://fl.ru/*"
+  ],
+  "background": {
+    "service_worker": "bg.js"
+  },
+  "action": {
+    "default_title": "Сборщик входящих",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://github.com/settings/personal-access-tokens*",
+        "https://github.com/settings/tokens*"
+      ],
+      "js": [
+        "gh-token.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://gemini.google.com/*"
+      ],
+      "js": [
+        "gem-raf.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}
