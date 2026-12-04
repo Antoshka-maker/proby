@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives import hashes, serialization
 
-VERSION = '1.5'
+VERSION = '1.6'
 ETC = os.environ.get('SB_ETC', '/etc/sborshik')
 VAR = os.environ.get('SB_VAR', '/var/lib/sborshik')
 CFG = json.load(open(os.path.join(ETC, 'config.json')))
@@ -202,8 +202,9 @@ def web(site, url, kind='json', st=None, extra=None, data=None):
         if r.headers.get('Content-Encoding') == 'gzip': body = gzip.decompress(body)
         t = body.decode('utf-8', 'replace')
         if code == 401: raise Stop('auth', 'выход из аккаунта (401)')
-        if code in (403, 429): raise Stop('block', f'сайт ответил {code}')
-        if code >= 400: raise Stop('http', f'сайт ответил {code}')
+        tail = (' ' + cut(re.sub(r'\s+', ' ', t), 160)) if data and code >= 400 else ''  # 1.6: при отправке видно, что ответил сайт
+        if code in (403, 429): raise Stop('block', f'сайт ответил {code}{tail}')
+        if code >= 400: raise Stop('http', f'сайт ответил {code}{tail}')
         if kind != 'json': return t
         try: return json.loads(t)
         except Exception:
@@ -524,7 +525,7 @@ def self_update(st):
     """Раз в 6 ч сверяет свой код с веткой; новая версия кладётся в kod/ и сервер перезапускается (zapusk.py, откат после 3 сбоев)."""
     t = now()
     if t < st.get('updNext', 0): return
-    st['updNext'] = t + 6 * 3600
+    st['updNext'] = t + 3600  # 1.6: раз в час, чтобы исправления доезжали без Антона
     code, txt = gh('GET', f'/repos/{REPO}/contents/sborshik-server/sborshik_srv.py?ref={urllib.parse.quote(CODE_BRANCH, safe="")}', raw=True)
     if code != 200 or not txt or 'def main' not in txt: return
     if txt == open(os.path.abspath(__file__), encoding='utf-8').read(): return
@@ -543,10 +544,14 @@ def self_update(st):
 # ---------- 1.5: отправка сообщений по команде из облака ----------
 # Облако кладёт в ветку-ящик komandy.txt: JSON-список {"id", "e"}, где e = enc({"site","chat","text","at"}) общим ключом.
 # Без ключа команду не подделать. Итог отправки приходит в облако событием ОТПРАВЛЕНО / НЕ ОТПРАВЛЕНО.
-def cookie_val(site, name):
+def cookie_val(site, name, host):
+    """Значение куки так же, как её отправит cookie_header для этого хоста (при дублях берётся последняя)."""
+    v = ''
     for k in (COOK.get(site) or {}).get('list', []):
-        if k['name'] == name: return urllib.parse.unquote(k['value'])
-    return ''
+        d = k.get('domain', '').lstrip('.')
+        if k['name'] == name and (host == d or host.endswith('.' + d)) and not (k.get('exp') and k['exp'] < now()):
+            v = urllib.parse.unquote(k['value'])
+    return v
 
 
 def parse_reply(t):
@@ -556,7 +561,7 @@ def parse_reply(t):
 
 def send_hh(chat, text, st):
     body = json.dumps({'chatId': int(chat), 'idempotencyKey': str(uuid.uuid4()), 'text': text}, ensure_ascii=False).encode()
-    h = dict(HH_EXTRA); h.update({'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-Xsrftoken': cookie_val('hh', '_xsrf'), 'X-hhtmSource': 'app',
+    h = dict(HH_EXTRA); h.update({'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-Xsrftoken': cookie_val('hh', '_xsrf', 'chatik.hh.ru'), 'X-hhtmSource': 'app',
                                  'Referer': f'https://hh.ru/chat/{int(chat)}'})
     r = parse_reply(web('hh', CH + 'send?hhtmSourceLabel=chat&hhtmSource=chat_hh_page', 'text', st, h, body))
     if isinstance(r, dict) and (r.get('errors') or r.get('error')): raise Stop('send', cut(r, 200))
@@ -582,7 +587,7 @@ def send_kwork(user, text, st):
 def send_fl(path, text, st):
     m = re.fullmatch(r'projects/(\d+)/offers/(\d+)', path or '')
     if not m: raise Stop('send', 'FL.ru: чат нужен в виде projects/<проект>/offers/<отклик>')
-    x = cookie_val('fl', 'XSRF-TOKEN')
+    x = cookie_val('fl', 'XSRF-TOKEN', 'www.fl.ru')
     h = {'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': x, 'X-XSRF-TOKEN': x, 'Origin': 'https://www.fl.ru',
          'Referer': f'https://www.fl.ru/messages/?dialogId={m.group(2)}&dialogType=offer'}
     r = parse_reply(web('fl', f'https://www.fl.ru/{path}/messages/', 'text', st, h, json.dumps({'text': text}, ensure_ascii=False).encode()))
