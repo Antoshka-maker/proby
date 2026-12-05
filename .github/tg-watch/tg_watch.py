@@ -7,6 +7,8 @@ from telethon import TelegramClient
 from telethon.sessions import MemorySession
 from telethon.crypto import AuthKey
 from telethon.tl.types import User
+from telethon.network.connection.tcpobfuscated import ConnectionTcpObfuscated
+import websockets
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import orders_scan
 
@@ -28,6 +30,27 @@ if not (_id and _hash and _sess):
     print("ОШИБКА СЕКРЕТОВ: " + "; ".join(f"{k}: {_shape(v)}" for k, v in _raw.items()))
     sys.exit(1)
 api_id, api_hash = int(_id[0]), _hash[0].lower()
+
+# Сессия из веб-версии Telegram: адрес вида venus.web.telegram.org понимает только WebSocket
+class WsIO:
+    def __init__(self, ws): self.ws = ws; self.buf = bytearray(); self.out = []
+    async def readexactly(self, n):
+        while len(self.buf) < n:
+            try: self.buf += await self.ws.recv()
+            except websockets.ConnectionClosed: raise asyncio.IncompleteReadError(bytes(self.buf), n)
+        d = bytes(self.buf[:n]); del self.buf[:n]; return d
+    def write(self, data): self.out.append(bytes(data))
+    async def drain(self):
+        out, self.out = self.out, []
+        if out: await self.ws.send(b"".join(out))
+    def close(self): self._t = asyncio.ensure_future(self.ws.close())
+    async def wait_closed(self): await self._t
+
+class WsConn(ConnectionTcpObfuscated):
+    async def _connect(self, timeout=None, ssl=None):
+        ws = await asyncio.wait_for(websockets.connect(f"wss://{self._ip}/apiws", subprotocols=["binary"], max_size=None, ping_interval=None), timeout)
+        self._reader = self._writer = WsIO(ws)
+        self._codec = self.packet_codec(self); self._init_conn(); await self._writer.drain()
 
 def session():
     raw = base64.urlsafe_b64decode(_sess[0][1:].replace("+", "-").replace("/", "_") + "==")
@@ -59,7 +82,7 @@ async def scan(c, st, first):
 async def main():
     path = sys.argv[1]
     first = not os.path.exists(path); st = {} if first else json.load(open(path))
-    c = TelegramClient(session(), api_id, api_hash); await c.connect()
+    c = TelegramClient(session(), api_id, api_hash, connection=WsConn, connection_retries=3); await c.connect()
     orders = []
     try:
         new_n, unans_n = await scan(c, st, first)
