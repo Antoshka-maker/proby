@@ -40,6 +40,7 @@ jobs:
           cd /tmp/st
           rm -rf repo && git clone --quiet --branch tg-state --single-branch "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" repo 2>/dev/null \
             || { git init --quiet repo && cd repo && git checkout --quiet -b tg-state && git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" && cd ..; }
+          [ -f state.json ] || exit 0
           cp state.json repo/state.json
           cd repo
           git add state.json

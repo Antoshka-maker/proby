@@ -1,0 +1,25 @@
+[Unit]
+Description=Сборщик входящих hh, Kwork, FL.ru (только чтение)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/sborshik/zapusk.py
+Restart=always
+RestartSec=30
+User=sborshik
+Nice=10
+# жёсткий потолок памяти: при раздувании убьют сборщик, а не Headscale
+MemoryMax=150M
+MemoryHigh=110M
+MemorySwapMax=50M
+CPUQuota=30%
+OOMScoreAdjust=900
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sborshik
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

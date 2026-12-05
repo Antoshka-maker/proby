@@ -15,11 +15,22 @@ MSK = datetime.timedelta(hours=3)
 SKIP_UNANS = {'trichaptum_biforme', 'chernikaveronikatapi', 'amandadesign', 'galeon_z'}
 NO_REPLY = re.compile(r'не актуальна|закрыли|закрыта|к сожалению|спасибо за работу|всего доброго|до свидания|удачи', re.I)
 
-a, b = os.environ["TG_API_ID"], os.environ["TG_API_HASH"]
-api_id, api_hash = (int(a), b) if a.isdigit() else (int(b), a)
+def _shape(v):  # для диагностики: длина и классы символов, без самих значений
+    return f"длина {len(v)}, цифр {sum(ch.isdigit() for ch in v)}, пробелов/переносов {sum(ch.isspace() for ch in v)}, '=' {v.count('=')}"
+
+# Ключи могли вставить с пробелами, переносами, кавычками, «ИМЯ=» или перепутанными местами: берём по формату
+_raw = {k: os.environ.get(k, "") for k in ("TG_API_ID", "TG_API_HASH", "TG_SESSION")}
+_both = _raw["TG_API_ID"] + " " + _raw["TG_API_HASH"]
+_id = re.findall(r"(?<![0-9a-fA-F])\d{5,10}(?![0-9a-fA-F])", _both)
+_hash = re.findall(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])", _both)
+_sess = re.findall(r"1[A-Za-z0-9+/=_-]{300,}", re.sub(r"\s+", "", _raw["TG_SESSION"]))
+if not (_id and _hash and _sess):
+    print("ОШИБКА СЕКРЕТОВ: " + "; ".join(f"{k}: {_shape(v)}" for k, v in _raw.items()))
+    sys.exit(1)
+api_id, api_hash = int(_id[0]), _hash[0].lower()
 
 def session():
-    raw = base64.b64decode(os.environ["TG_SESSION"].strip()[1:])
+    raw = base64.urlsafe_b64decode(_sess[0][1:].replace("+", "-").replace("/", "_") + "==")
     dc = raw[0]; n = struct.unpack(">H", raw[1:3])[0]; ip = raw[3:3 + n].decode(); key = raw[5 + n:]
     assert len(key) == 256
     s = MemorySession(); s.set_dc(dc, ip, 443); s.auth_key = AuthKey(key); return s
