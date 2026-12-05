@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install telethon
+      - run: pip install telethon websockets
       - name: Состояние (только номера сообщений) из ветки tg-state
         run: |
           mkdir -p /tmp/st
