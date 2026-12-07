@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives import hashes, serialization
 
-VERSION = '1.7'
+VERSION = '1.8'
 ETC = os.environ.get('SB_ETC', '/etc/sborshik')
 VAR = os.environ.get('SB_VAR', '/var/lib/sborshik')
 CFG = json.load(open(os.path.join(ETC, 'config.json')))
@@ -642,6 +642,49 @@ def run_commands(txt, st):
             QUEUE.append(f'{site} | НЕ ОТПРАВЛЕНО | {cut(chat, 60)} | сбой кода: {cut(e, 200)}')
 
 
+# ---------- 1.8: лента заказов FL.ru (RSS без входа) ----------
+FL_RSS = 'https://www.fl.ru/rss/all.xml'
+FL_RSS_CAT = re.compile(r'^\s*(Тексты|Переводы)\b|нейминг|excel|скрипт|парсинг|парсер|бот|олиграф', re.I)
+FL_RSS_BAD = re.compile(r'(написа|остав|разме|нужн)\w* отзыв|отзыв\w* (на|для) |накрут|диплом|курсов\w+ работ|дипломн|реферат|контрольн\w+ работ|антиплагиат|менеджер\w* по|оператор\w* (чата|call|колл)|лидоген|холодн\w+ (звон|продаж)|\bsmm\b|таргет|яндекс.?директ|\bseo\b|продвижени|\b1[сc]\b|битрикс|bitrix|wordpress|тильд|tilda|в штат|на постоянн|бухгалтер|юрист|монтаж[её]р\w* за|без ии\b|без нейро|\bчит(ы|ов|а)?\b|антибан|взлом|обход (защит|блокир|капч|бан)|прокач\w+ ак|тайн\w+ покупател|рабоч\w+ документаци|проект\w* вентиляц|вместо \w+ ии|китайск', re.I)  # как в fl/storozh/storozh.py
+FL_RSS_EXTRA_BAD = re.compile(r'звон|обзвон|телефонн\w+ переговор|прода[жв]|привлечени\w+ клиент', re.I)
+
+
+def fl_rss(st, out):
+    """Раз в 8–12 мин днём: новые заказы «для всех» в наших рубриках, без стоп-слов. Первый проход молча запоминает ленту."""
+    t = now()
+    if t < st.get('rssNext', 0): return
+    st['rssNext'] = t + rnd(8, 12)
+    try:
+        req = urllib.request.Request(FL_RSS, headers={'User-Agent': UA_DEFAULT, 'Accept-Encoding': 'gzip'})
+        r = OPENER.open(req, timeout=25); body = r.read()
+        if r.headers.get('Content-Encoding') == 'gzip': body = gzip.decompress(body)
+        x = body.decode('utf-8', 'replace')
+    except Exception as e:
+        st['rssErr'] = f'{fmt_ts(t)} {cut(e, 100)}'; return
+    st.pop('rssErr', None)
+    items = []
+    for it in re.findall(r'<item>(.*?)</item>', x, re.S):
+        g = lambda tag: (re.search(r'<%s>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</%s>' % (tag, tag), it, re.S) or [None, ''])[1].strip()
+        m = re.search(r'/projects/(\d+)/', g('link'))
+        if m: items.append({'id': int(m.group(1)), 'title': html.unescape(g('title')), 'cat': html.unescape(g('category')),
+                            'date': g('pubDate'), 'desc': html.unescape(re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', g('description')))), 'link': g('link')})
+    if not items: return
+    seen = st.get('rssSeen')
+    if seen is None:
+        st['rssSeen'] = sorted(i['id'] for i in items)[-400:]; return
+    seen = set(seen)
+    for i in sorted(items, key=lambda i: i['id']):
+        if i['id'] in seen: continue
+        seen.add(i['id'])
+        low = (i['title'] + ' ' + i['desc']).lower()
+        if 'для всех' not in i['title'].lower() or not FL_RSS_CAT.search(i['cat']): continue
+        if FL_RSS_BAD.search(low) or FL_RSS_EXTRA_BAD.search(low): continue
+        try: ts = fmt_ts(dt.datetime.strptime(i['date'], '%a, %d %b %Y %H:%M:%S GMT').replace(tzinfo=dt.timezone.utc).timestamp())
+        except Exception: ts = i['date']
+        out.append(f"fl | НОВЫЙ ЗАКАЗ | [{cut(i['cat'], 60)}] {cut(i['title'], 150)} | {ts} | {i['link']} | {cut(i['desc'], 600)}")
+    st['rssSeen'] = sorted(seen)[-400:]
+
+
 def wake(events, st):
     """Комментарий в PR #6: открыто только площадка и тип, тексты зашифрованы."""
     kinds = []
@@ -733,6 +776,8 @@ def tick():
                 if e.kind == 'auth': log('FL.ru: ночью сессия уже не живая: ' + str(e))
             except Exception: pass
     if active() or force:
+        try: fl_rss(ST, out)
+        except Exception as e: log('rss: ' + cut(e, 200))
         for site, fn in SITES.items():
             s = sites.setdefault(site, {})
             if not force and (t < s.get('nextAt', 0) or t < s.get('pausedUntil', 0)): continue
