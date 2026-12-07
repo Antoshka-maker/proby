@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives import hashes, serialization
 
-VERSION = '1.6'
+VERSION = '1.7'
 ETC = os.environ.get('SB_ETC', '/etc/sborshik')
 VAR = os.environ.get('SB_VAR', '/var/lib/sborshik')
 CFG = json.load(open(os.path.join(ETC, 'config.json')))
@@ -724,6 +724,14 @@ def tick():
         try: os.remove(os.path.join(VAR, 'sejchas'))
         except Exception: pass
         log('разовый проход по флагу sejchas')
+    if not active() and not force:  # 1.7: ночью сессия FL.ru протухает без запросов (401 в 08:00 два дня подряд), держим её живой
+        fs = sites.setdefault('fl', {})
+        if t >= fs.get('keepAt', 0) and t >= fs.get('pausedUntil', 0) and (COOK.get('fl') or {}).get('list'):
+            fs['keepAt'] = t + rnd(35, 50)
+            try: web('fl', 'https://www.fl.ru/projects/offers/?limit=1&dialogues=1&deleted=1&sort=lastMessage&offset=0', 'json', fs)
+            except Stop as e:
+                if e.kind == 'auth': log('FL.ru: ночью сессия уже не живая: ' + str(e))
+            except Exception: pass
     if active() or force:
         for site, fn in SITES.items():
             s = sites.setdefault(site, {})
