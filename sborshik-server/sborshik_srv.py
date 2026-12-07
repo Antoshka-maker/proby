@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives import hashes, serialization
 
-VERSION = '1.8'
+VERSION = '1.9'
 ETC = os.environ.get('SB_ETC', '/etc/sborshik')
 VAR = os.environ.get('SB_VAR', '/var/lib/sborshik')
 CFG = json.load(open(os.path.join(ETC, 'config.json')))
@@ -628,6 +628,10 @@ def run_commands(txt, st):
         except Exception:
             QUEUE.append(f'сервер | НЕ ОТПРАВЛЕНО | команда {cut(cid, 40)} не расшифрована, пропущена'); continue
         site, chat, text = c.get('site'), str(c.get('chat') or ''), str(c.get('text') or '')
+        if site == 'status':  # 1.9: состояние сервера из облака, без ssh Антона
+            try: tail = open(LOG_F, encoding='utf-8', errors='replace').read().splitlines()[-12:]
+            except Exception: tail = []
+            QUEUE.append('сервер | СОСТОЯНИЕ | ' + status_line() + ' | журнал: ' + ' / '.join(cut(x, 200) for x in tail)); continue
         if now() - c.get('at', 0) > 86400 or site not in SENDERS or not chat or not text.strip():
             QUEUE.append(f'{site} | НЕ ОТПРАВЛЕНО | {cut(chat, 60)} | команда устарела или неполная'); continue
         s = st.setdefault('sites', {}).setdefault(site, {})
@@ -702,7 +706,7 @@ def tg_kick(st):
     t = now(); m = msk()
     if not (8 <= m.hour < 24): return
     if t < st.get('tgNext', 0): return
-    st['tgNext'] = t + 300
+    st['tgNext'] = t + 120  # 1.9: было 5 мин, второе сообщение Елены 07.12 пришло после ответа Антона
     if t < st.get('tgPausedUntil', 0): return
     wf = CFG.get('tg_workflow', 'tg-watch.yml')
     # если три последних запуска упали (например, пустые секреты), не плодим падения: пауза 6 ч и одно событие
