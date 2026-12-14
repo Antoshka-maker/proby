@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives import hashes, serialization
 
-VERSION = '1.9'
+VERSION = '1.10'
 ETC = os.environ.get('SB_ETC', '/etc/sborshik')
 VAR = os.environ.get('SB_VAR', '/var/lib/sborshik')
 CFG = json.load(open(os.path.join(ETC, 'config.json')))
@@ -689,6 +689,50 @@ def fl_rss(st, out):
     st['rssSeen'] = sorted(seen)[-400:]
 
 
+# ---------- 1.10: лента заказов Kwork (биржа kwork.ru/projects, с куками) ----------
+KW_CATS = {'235', '75', '74', '73', '35', '303', '41', '27', '113'}  # тексты, переводы, ИИ-тексты, скрипты/боты, полиграфия, базы данных
+KW_TITLE = re.compile(r'нейминг|придума\w* (название|имя|слоган)|excel|эксел|гугл.?таблиц|google.?sheets|парс|скрипт|телеграм.?бот|бот\w* для', re.I)
+
+
+def kwork_feed(st, out):
+    """Раз в 8–12 мин днём: 2 первые страницы биржи (сортировка по свежести), новые проекты наших рубрик без стоп-слов.
+    Первый проход молча запоминает ленту. Отдельный счётчик запросов, чтобы не съесть лимит чтения сообщений."""
+    t = now()
+    if t < st.get('kwNext', 0) or not (COOK.get('kwork') or {}).get('list'): return
+    st['kwNext'] = t + rnd(8, 12)
+    fs = st.setdefault('kwFeed', {})
+    items = []
+    try:
+        for page in (1, 2):
+            j = web('kwork', 'https://kwork.ru/projects', 'json', fs,
+                    {'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'Origin': 'https://kwork.ru', 'Referer': 'https://kwork.ru/projects'},
+                    urllib.parse.urlencode({'c': 'all', 'page': page}).encode())
+            items += (((j or {}).get('data') or {}).get('pagination') or {}).get('data') or []
+    except Stop as e:
+        st['kwErr'] = f'{fmt_ts(t)} {e.kind}: {cut(e, 100)}'; return
+    st.pop('kwErr', None)
+    if not items: return
+    seen = st.get('kwSeen')
+    if seen is None:
+        st['kwSeen'] = sorted(int(i['id']) for i in items if i.get('id'))[-400:]; return
+    seen = set(seen)
+    for i in sorted(items, key=lambda i: int(i.get('id') or 0)):
+        iid = int(i.get('id') or 0)
+        if not iid or iid in seen: continue
+        seen.add(iid)
+        try: created = dt.datetime.strptime(i.get('date_create') or '', '%Y-%m-%d %H:%M:%S').replace(tzinfo=MSK).timestamp()
+        except Exception: created = t
+        if t - created > 86400: continue  # старый проект, просто поднятый наверх
+        title, desc = str(i.get('name') or ''), re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', html.unescape(str(i.get('description') or ''))))
+        if str(i.get('category_id')) not in KW_CATS and not KW_TITLE.search(title): continue
+        low = (title + ' ' + desc).lower()
+        if FL_RSS_BAD.search(low) or FL_RSS_EXTRA_BAD.search(low): continue
+        try: price = f"{int(float(i.get('priceLimit') or 0))}–{int(float(i.get('possiblePriceLimit') or 0))} ₽"
+        except Exception: price = '?'
+        out.append(f"kwork | НОВЫЙ ЗАКАЗ | [рубрика {i.get('category_id')}] {cut(title, 150)} | {fmt_ts(created)} | {price}, откликов {i.get('kwork_count')}, осталось {cut(i.get('timeLeft'), 20)} | https://kwork.ru/projects/{iid}/view | {cut(desc, 600)}")
+    st['kwSeen'] = sorted(seen)[-400:]
+
+
 def wake(events, st):
     """Комментарий в PR #6: открыто только площадка и тип, тексты зашифрованы."""
     kinds = []
@@ -782,6 +826,8 @@ def tick():
     if active() or force:
         try: fl_rss(ST, out)
         except Exception as e: log('rss: ' + cut(e, 200))
+        try: kwork_feed(ST, out)
+        except Exception as e: log('kwork лента: ' + cut(e, 200))
         for site, fn in SITES.items():
             s = sites.setdefault(site, {})
             if not force and (t < s.get('nextAt', 0) or t < s.get('pausedUntil', 0)): continue
@@ -839,7 +885,8 @@ def status_line():
         parts.append(f"{site}: ok {fmt_ts(s['lastOk']) if s.get('lastOk') else 'нет'}, куки {fmt_ts(c['ts']) if c.get('ts') else 'нет'}"
                      + (f", ошибка {s['lastErr']}" if s.get('lastErr') else '') + (', пауза' if s.get('pausedUntil', 0) > now() else ''))
     parts.append(f"github {ST.get('gh', '-')}, tg-запуск {ST.get('tg', '-')}, куки из ящика {fmt_ts(ST['kukiAt'] / 1000) if ST.get('kukiAt') else 'нет'}"
-                 + (f", ящик: {ST['boxErr']}" if ST.get('boxErr') else '') + f", ключ {'выложен' if ST.get('pubDone') else 'не выложен'}")
+                 + (f", ящик: {ST['boxErr']}" if ST.get('boxErr') else '') + f", ключ {'выложен' if ST.get('pubDone') else 'не выложен'}"
+                 + (f", rss: {ST['rssErr']}" if ST.get('rssErr') else '') + (f", лента kwork: {ST['kwErr']}" if ST.get('kwErr') else ''))
     return ' | '.join(parts)
 
 
