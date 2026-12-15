@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives import hashes, serialization
 
-VERSION = '1.10'
+VERSION = '1.11'
 ETC = os.environ.get('SB_ETC', '/etc/sborshik')
 VAR = os.environ.get('SB_VAR', '/var/lib/sborshik')
 CFG = json.load(open(os.path.join(ETC, 'config.json')))
@@ -252,6 +252,8 @@ def hh_chats(s, out):
             allm = (((cd.get('chat') or {}).get('messages') or {}).get('items')) or None
         except Stop as e:
             if e.kind in ('auth', 'block'): raise
+        blk = hh_write_block(cd) if allm else ''
+        if blk: head += f' | ОТВЕТИТЬ В ЧАТ НЕЛЬЗЯ: {blk}'
         nw = [m for m in (allm or [lm]) if m['id'] > seen]
         nw.sort(key=lambda m: m['id'])
         if not seen: nw = nw[-10:]
@@ -559,7 +561,18 @@ def parse_reply(t):
     except Exception: return {'_text': cut(t, 200)}
 
 
+def hh_write_block(cd):
+    """1.11: причина, по которой в чат hh писать нельзя (работодатель отключил ответы и т.п.), или ''."""
+    wp = ((cd or {}).get('chat') or {}).get('writePossibility') or {}
+    if not wp or wp.get('name') in (None, 'ENABLED', 'POSSIBLE') or not (wp.get('writeDisabledReasons') or wp.get('writeDisabledReason')): return ''
+    why = wp.get('writeDisabledReason') or ','.join(wp.get('writeDisabledReasons') or [])
+    return {'DISABLED_BY_EMPLOYER': 'работодатель отключил ответы соискателей в этом чате'}.get(why, why) + f" ({wp.get('name')})"
+
+
 def send_hh(chat, text, st):
+    try: blk = hh_write_block(web('hh', CH + 'chat_data?chatId=' + str(int(chat)), 'json', st, HH_EXTRA))
+    except Stop: blk = ''
+    if blk: raise Stop('send', 'писать в чат нельзя: ' + blk + '. Ответить можно только другим путём (контакты в вакансии или сообщении)')
     body = json.dumps({'chatId': int(chat), 'idempotencyKey': str(uuid.uuid4()), 'text': text}, ensure_ascii=False).encode()
     h = dict(HH_EXTRA); h.update({'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-Xsrftoken': cookie_val('hh', '_xsrf', 'chatik.hh.ru'), 'X-hhtmSource': 'app',
                                  'Referer': f'https://hh.ru/chat/{int(chat)}'})
