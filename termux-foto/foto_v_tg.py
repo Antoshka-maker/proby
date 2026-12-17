@@ -44,7 +44,7 @@ def log(msg):
         pass
 
 
-def load_config():
+def load_config(only_login=False):
     cfg = configparser.ConfigParser(interpolation=None)
     if os.path.exists(CONFIG):
         cfg.read(CONFIG, encoding="utf-8")
@@ -58,6 +58,8 @@ def load_config():
         ("caption", "Подпись к фото: "),
     ]
     changed = False
+    if only_login:
+        need = need[:2]
     for key, question in need:
         if not s.get(key, "").strip():
             if not sys.stdin.isatty():
@@ -169,7 +171,8 @@ async def main():
         log("Скрипт уже запущен, второй экземпляр не нужен")
         return
 
-    s = load_config()
+    only_chats = len(sys.argv) > 1 and sys.argv[1] == "chats"
+    s = load_config(only_chats)
     client = TelegramClient(SESSION, int(s["api_id"]), s["api_hash"],
                             device_model="Termux", connection_retries=None,
                             retry_delay=5, auto_reconnect=True)
@@ -184,7 +187,7 @@ async def main():
     me = await client.get_me()
     log(f"Вход: {me.first_name} @{me.username}")
 
-    if len(sys.argv) > 1 and sys.argv[1] == "chats":
+    if only_chats:
         await list_chats(client)
         await client.disconnect()
         return
