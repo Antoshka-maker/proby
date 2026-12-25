@@ -14,7 +14,8 @@ import orders_scan
 
 GROUP_RABOTA = -5415292808
 MSK = datetime.timedelta(hours=3)
-SKIP_UNANS = {'trichaptum_biforme', 'chernikaveronikatapi', 'amandadesign', 'galeon_z'}
+SKIP_UNANS = {'trichaptum_biforme', 'chernikaveronikatapi', 'amandadesign', 'galeon_z', 'botfather'}
+BOTFATHER = 93372553  # 25.12: ответ BotFather (одобрение Serverless и т.п.) тоже будит, остальные боты по-прежнему мимо
 NO_REPLY = re.compile(r'не актуальна|закрыли|закрыта|к сожалению|спасибо за работу|всего доброго|до свидания|удачи', re.I)
 
 def _shape(v):  # для диагностики: длина и классы символов, без самих значений
@@ -59,12 +60,20 @@ def session():
     s = MemorySession(); s.set_dc(dc, ip, 443); s.auth_key = AuthKey(key); return s
 
 async def scan(c, st, first):
-    new_n = unans_n = 0
+    new_n = unans_n = bf_n = 0
     now = datetime.datetime.now(datetime.timezone.utc)
     async for d in c.iter_dialogs(limit=40):
         e, m = d.entity, d.message
         if m is None: continue
         if isinstance(e, User):
+            if e.id == BOTFATHER:
+                key = str(d.id)
+                if first or key not in st:  # первый раз только запоминаем место, старое не будит
+                    st[key] = m.id; continue
+                if m.id > st[key]:
+                    bf_n += len([x async for x in c.iter_messages(e, min_id=st[key], limit=20) if not x.out])
+                    st[key] = m.id
+                continue
             if e.bot or e.is_self or e.id == 777000: continue
         elif d.id != GROUP_RABOTA:
             continue
@@ -77,7 +86,7 @@ async def scan(c, st, first):
             st[key] = max(last, m.id); continue
         new = [x async for x in c.iter_messages(e, min_id=last, limit=20) if not x.out]
         st[key] = m.id; new_n += len(new)
-    return new_n, unans_n
+    return new_n, unans_n, bf_n
 
 async def main():
     path = sys.argv[1]
@@ -85,7 +94,7 @@ async def main():
     c = TelegramClient(session(), api_id, api_hash, connection=WsConn, connection_retries=3); await c.connect()
     orders = []
     try:
-        new_n, unans_n = await scan(c, st, first)
+        new_n, unans_n, bf_n = await scan(c, st, first)
         try:
             orders = orders_scan.fl_orders(st, first) + await orders_scan.tg_orders(c, st, first)
         except Exception:
@@ -95,6 +104,8 @@ async def main():
     json.dump(st, open(path, 'w'))
     if new_n or unans_n:
         print(f"WAKE новых входящих: {new_n}, без ответа 10+ мин: {unans_n}")
+    if bf_n:
+        print(f"WAKE BotFather: {bf_n}")
     for line in orders[:3]:
         print(line)
 
